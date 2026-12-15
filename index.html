@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Videogalleria</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      color: #1f2937;
+    }
+
+    .gallery-wrap {
+      max-width: 100%;
+      margin: 0 auto;
+    }
+
+    .main-player-box {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #000000;
+      overflow: hidden;
+    }
+
+    .main-player-box iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+
+    .main-meta {
+      padding: 12px 0 18px;
+    }
+
+    .main-title {
+      margin: 0 0 4px;
+      font-size: 1.15rem;
+      font-weight: 700;
+      line-height: 1.35;
+      color: #111827;
+    }
+
+    .main-date {
+      margin: 0;
+      font-size: 0.875rem;
+      color: #6b7280;
+    }
+
+    .thumbs-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    @media (max-width: 720px) {
+      .thumbs-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .thumb-card {
+      cursor: pointer;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      color: inherit;
+    }
+
+    .thumb-card:focus-visible {
+      outline: 2px solid #2563eb;
+      outline-offset: 2px;
+    }
+
+    .thumb-img-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      overflow: hidden;
+      background: #111827;
+    }
+
+    .thumb-img-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: transform 0.2s ease, opacity 0.2s ease;
+    }
+
+    .thumb-card:hover .thumb-img-wrap img {
+      transform: scale(1.03);
+    }
+
+    .thumb-badge {
+      position: absolute;
+      left: 8px;
+      bottom: 8px;
+      background: rgba(17, 24, 39, 0.85);
+      color: #ffffff;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 3px 7px;
+      border-radius: 3px;
+    }
+
+    .thumb-card.is-active .thumb-img-wrap {
+      box-shadow: inset 0 0 0 3px #dc2626;
+    }
+
+    .thumb-card.is-active .thumb-badge {
+      background: #dc2626;
+    }
+
+    .thumb-title {
+      margin: 0;
+      font-size: 0.92rem;
+      font-weight: 600;
+      line-height: 1.35;
+      color: #111827;
+    }
+
+    .status-msg {
+      padding: 16px 0;
+      font-size: 0.95rem;
+      color: #4b5563;
+    }
+  </style>
+</head>
+<body>
+  <div class="gallery-wrap" id="gallery-root">
+    <div class="status-msg" id="status-msg">Haetaan uusimpia videoita...</div>
+    <div id="gallery-content" style="display: none;">
+      <div class="main-player-box">
+        <iframe
+          id="main-iframe"
+          src=""
+          title="YouTube-soitin"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowfullscreen
+          loading="lazy">
+        </iframe>
+      </div>
+      <div class="main-meta">
+        <h2 class="main-title" id="main-title"></h2>
+        <p class="main-date" id="main-date"></p>
+      </div>
+      <div class="thumbs-grid" id="thumbs-grid"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      // Vaihda tähän oma UC-alkuinen YouTube-kanavatunnus:
+      const CHANNEL_ID = 'UCDo6U3IWjjnfFpujIKJB7Tg';
+      // Haettavien videoiden kokonaismäärä (1 iso pääsoitin + loput pieninä alle):
+      const VIDEO_COUNT = 4;
+
+      const rssUrl = encodeURIComponent('https://www.youtube.com/feeds/videos.xml?channel_id=' + CHANNEL_ID);
+      const apiUrl = 'https://api.rss2json.com/v1/api.json?rss_url=' + rssUrl;
+
+      let videos = [];
+      let activeIndex = 0;
+
+      function extractVideoId(link) {
+        if (!link) return '';
+        if (link.includes('v=')) {
+          return link.split('v=')[1].split('&')[0].split('#')[0];
+        }
+        if (link.includes('/shorts/')) {
+          return link.split('/shorts/')[1].split('/')[0].split('?')[0];
+        }
+        if (link.includes('/live/')) {
+          return link.split('/live/')[1].split('/')[0].split('?')[0];
+        }
+        return link.split('/').pop().split('?')[0];
+      }
+
+      function formatDateFi(dateStr) {
+        if (!dateStr) return '';
+        const d = new Date(dateStr.replace(' ', 'T'));
+        if (isNaN(d.getTime())) return '';
+        return d.toLocaleDateString('fi-FI');
+      }
+
+      function notifyParentHeight() {
+        if (window.parent && window.parent !== window) {
+          const height = Math.ceil(document.documentElement.scrollHeight);
+          window.parent.postMessage({ type: 'yt-gallery-height', height: height }, '*');
+        }
+      }
+
+      function selectVideo(index, shouldAutoplay) {
+        if (!videos[index]) return;
+        activeIndex = index;
+        const item = videos[index];
+        const iframe = document.getElementById('main-iframe');
+        const titleEl = document.getElementById('main-title');
+        const dateEl = document.getElementById('main-date');
+
+        const baseUrl = 'https://www.youtube-nocookie.com/embed/' + item.videoId + '?rel=0';
+        iframe.src = shouldAutoplay ? baseUrl + '&autoplay=1' : baseUrl;
+        titleEl.textContent = item.title;
+        dateEl.textContent = item.dateFormatted;
+
+        const cards = document.querySelectorAll('.thumb-card');
+        cards.forEach(function (card, idx) {
+          card.classList.toggle('is-active', idx === activeIndex);
+          const badge = card.querySelector('.thumb-badge');
+          if (badge) {
+            badge.textContent = idx === activeIndex ? 'Toistetaan nyt' : 'Katso';
+          }
+        });
+
+        setTimeout(notifyParentHeight, 100);
+      }
+
+      function renderGallery() {
+        const statusEl = document.getElementById('status-msg');
+        const contentEl = document.getElementById('gallery-content');
+        const gridEl = document.getElementById('thumbs-grid');
+
+        if (!videos.length) {
+          statusEl.textContent = 'Videoita ei löytynyt.';
+          notifyParentHeight();
+          return;
+        }
+
+        statusEl.style.display = 'none';
+        contentEl.style.display = 'block';
+
+        gridEl.innerHTML = '';
+        videos.forEach(function (vid, idx) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'thumb-card' + (idx === 0 ? ' is-active' : '');
+          btn.setAttribute('aria-label', 'Toista video: ' + vid.title);
+
+          const imgWrap = document.createElement('div');
+          imgWrap.className = 'thumb-img-wrap';
+
+          const img = document.createElement('img');
+          img.src = 'https://i.ytimg.com/vi/' + vid.videoId + '/hqdefault.jpg';
+          img.alt = vid.title;
+          img.loading = 'lazy';
+
+          const badge = document.createElement('span');
+          badge.className = 'thumb-badge';
+          badge.textContent = idx === 0 ? 'Toistetaan nyt' : 'Katso';
+
+          const title = document.createElement('p');
+          title.className = 'thumb-title';
+          title.textContent = vid.title;
+
+          imgWrap.appendChild(img);
+          imgWrap.appendChild(badge);
+          btn.appendChild(imgWrap);
+          btn.appendChild(title);
+
+          btn.addEventListener('click', function () {
+            selectVideo(idx, true);
+          });
+
+          gridEl.appendChild(btn);
+        });
+
+        selectVideo(0, false);
+        notifyParentHeight();
+      }
+
+      fetch(apiUrl)
+        .then(function (res) {
+          if (!res.ok) throw new Error('Verkkovirhe');
+          return res.json();
+        })
+        .then(function (data) {
+          if (!data || !Array.isArray(data.items)) {
+            throw new Error('Virheellinen syöte');
+          }
+
+          videos = data.items
+            .map(function (item) {
+              return {
+                title: item.title || 'YouTube-video',
+                videoId: extractVideoId(item.link || ''),
+                dateFormatted: formatDateFi(item.pubDate || '')
+              };
+            })
+            .filter(function (v) {
+              return Boolean(v.videoId);
+            })
+            .slice(0, VIDEO_COUNT);
+
+          renderGallery();
+        })
+        .catch(function () {
+          const statusEl = document.getElementById('status-msg');
+          statusEl.textContent = 'Videoiden haku epäonnistui. Päivitä sivu ja yritä uudelleen.';
+          notifyParentHeight();
+        });
+
+      window.addEventListener('resize', notifyParentHeight);
+    })();
+  </script>
+</body>
+</html>
